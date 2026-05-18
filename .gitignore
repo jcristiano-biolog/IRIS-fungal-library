@@ -1,0 +1,10 @@
+data/
+!data/README.md
+*.xml
+*.fasta
+*.csv
+*.tsv
+accession_cache.txt
+__pycache__/
+*.pyc
+.env
