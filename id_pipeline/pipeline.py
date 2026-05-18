@@ -96,36 +96,77 @@ def find_tax_note(tax_notes_df, taxid):
 
 def biolog_confidence_level(hit_list, debug=False):
     """
-    Apply Biolog confidence rules to a sorted list of (percent_identity, genus, species) tuples.
-    Returns a confidence string: 'species', 'species_closely_related', 'genus', or 'no_id'.
+    Biolog 7-rule confidence system.
+    Input: list of (pct_identity, genus, species) tuples, sorted descending.
+    Returns: 'species', 'species_closely_related', 'genus', or 'no_id'.
+
+    Thresholds: 99.4 (high-confidence species), 98.8 (species/genus boundary), 95 (genus floor).
+    Gap logic uses error distance: err = 100 - pct_identity.
     """
     if not hit_list:
         return "no_id"
 
-    top_pct, top_genus, top_species = hit_list[0]
+    pcts   = [h[0] for h in hit_list]
+    genera = [h[1] for h in hit_list]
+    spp    = [h[2] for h in hit_list]
+    errs   = [100 - p for p in pcts]
 
-    # Rule 1a: single high-confidence species hit
-    if top_pct >= 99.0:
-        same_species = [h for h in hit_list if h[2] == top_species and h[1] == top_genus]
-        diff_genus   = [h for h in hit_list if h[1] != top_genus]
-        if not diff_genus:
+    top_pct, top_genus, top_spp, err0 = pcts[0], genera[0], spp[0], errs[0]
+
+    # Second-hit values; default to "infinitely far" if absent
+    pct1 = pcts[1]   if len(pcts)   > 1 else 0.0
+    err1 = errs[1]   if len(errs)   > 1 else 100.0
+    gen1 = genera[1] if len(genera) > 1 else ""
+    spe1 = spp[1]    if len(spp)    > 1 else ""
+
+    # Rule 4a — below genus floor: no call possible
+    if top_pct < 95:
+        return "no_id"
+
+    # Rule 1a — top ≥ 99.4%: unambiguous species
+    if top_pct >= 99.4:
+        return "species"
+
+    # ── top in [98.8, 99.4) ──────────────────────────────────────────────────
+
+    if top_pct >= 98.8:
+
+        # Rule 1b-i: same genus, diff species, gap large enough (err1 ≥ 2×err0) → species
+        if gen1 == top_genus and spe1 != top_spp and err1 >= 2 * err0:
             return "species"
 
-    # Rule 1b: species closely related
-    if top_pct >= 97.0:
-        same_genus  = [h for h in hit_list if h[1] == top_genus]
-        diff_genus  = [h for h in hit_list if h[1] != top_genus]
-        if same_genus and not diff_genus:
+        # Rule 3b: same genus, diff species, gap insufficient → genus
+        # Must be checked before 1b-ii so the insufficient-gap case isn't swallowed by
+        # the "all same genus" check.
+        if gen1 == top_genus and spe1 != top_spp and err1 < 2 * err0:
+            for i in range(2, len(hit_list)):
+                if genera[i] != top_genus:
+                    if errs[i] > err0 + 2:   # competing genus clearly worse → still genus
+                        return "genus"
+                    break                     # competing genus too close → fall through to no_id
+            else:
+                return "genus"               # no competing genus found (includes empty loop)
+
+        # Rule 1b-ii: no competing genus anywhere in the list → species
+        if all(genera[i] == top_genus for i in range(1, len(hit_list))):
+            return "species"
+
+        # Rule 2: second hit drops below 98.8%, same genus diff species
+        # → species_closely_related
+        if gen1 == top_genus and spe1 != top_spp and pct1 <= 98.8:
             return "species_closely_related"
 
-    # Rule 2: genus-level call
-    if top_pct >= 95.0:
-        same_genus = [h for h in hit_list if h[1] == top_genus]
-        if same_genus:
-            return "genus"
+        # Competing genus at 2nd position in high-identity zone → no_id
+        return "no_id"
 
-    # Rule 3 / 4: no reliable ID
-    return "no_id"
+    # ── top in [95, 98.8) ───────────────────────────────────────────────────
+
+    # Rule 3a: competing genus ≥ 2% worse → genus
+    # Rule 4b: competing genus within 2% → no_id
+    for i in range(1, len(hit_list)):
+        if genera[i] != top_genus:
+            return "genus" if pcts[i] <= top_pct - 2 else "no_id"
+    return "genus"  # no competing genus found
 
 
 # ---------------------------------------------------------------------------
