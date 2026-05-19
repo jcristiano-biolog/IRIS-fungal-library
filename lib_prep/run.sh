@@ -30,16 +30,65 @@ check_deps() {
 step1_compile_dbs() {
   header "Step 1: Compile reference databases"
 
-  REFSEQ_FASTA="${DATA_DIR}/ITS_RefSeq_Fungi.fasta"
+  REFSEQ_FASTA="${DATA_DIR}/refseq_ITS.fasta"
   UNITE_FASTA="${DATA_DIR}/sh_general_release_dynamic_19.02.2025_dev.fasta"
   COMBINED_FASTA="${DATA_DIR}/combined_ITS_reference.fasta"
 
   [[ -f "$REFSEQ_FASTA" ]] || die "ITS RefSeq FASTA not found: $REFSEQ_FASTA\n  Download with:\n  docker run --rm ncbi/blast update_blastdb.pl ITS_RefSeq_Fungi\n  Then: blastdbcmd -db ITS_RefSeq_Fungi -dbtype nucl -entry all -out ITS_RefSeq_Fungi.fasta"
   [[ -f "$UNITE_FASTA"  ]] || die "UNITE FASTA not found: $UNITE_FASTA\n  Download from https://unite.ut.ee/repository.php"
 
-  info "Combining ITS_RefSeq_Fungi + UNITE reference release ..."
-  cat "$REFSEQ_FASTA" "$UNITE_FASTA" > "$COMBINED_FASTA"
-  info "Combined FASTA: $(grep -c '^>' "$COMBINED_FASTA") sequences"
+  info "Pass 1: normalizing RefSeq headers and building species index ..."
+  info "Pass 2: appending novel UNITE sequences (skipping species already in RefSeq) ..."
+
+  # Single awk pass over both files:
+  #   RefSeq  → shorten header to ">ACC Genus species", populate lookup table
+  #   UNITE   → parse ">Species_name|ACC|...", skip if genus+species already seen, else append
+  awk '
+  FILENAME == ARGV[1] {
+    if (/^>/) {
+      acc   = substr($1, 2)
+      genus = ($2 != "" ? $2 : "Unknown")
+      spp   = ($3 != "" ? $3 : "sp.")
+      refseq[genus " " spp] = 1
+      print ">" acc " " genus " " spp
+    } else {
+      print
+    }
+    next
+  }
+  /^>/ {
+    # UNITE format: >Genus_species|ACC|SH...|refs|taxonomy
+    n = split($0, p, "|")
+    if (n < 2) { skip = 1; next }
+    acc = p[2]
+    raw = substr(p[1], 2)        # strip leading >
+    gsub(/_/, " ", raw)
+    split(raw, w, " ")
+    genus = (w[1] != "" ? w[1] : "Unknown")
+    spp   = (w[2] != "" ? w[2] : "sp.")
+    key   = genus " " spp
+    if (key in refseq) {
+      skip = 1
+      skipped++
+    } else {
+      skip = 0
+      refseq[key] = 1
+      added++
+      print ">" acc " " genus " " spp
+    }
+    next
+  }
+  !skip { print }
+  END {
+    printf "  skipped: %d UNITE sequences (species already in RefSeq)\n", skipped   > "/dev/stderr"
+    printf "  added:   %d novel UNITE sequences\n",                        added     > "/dev/stderr"
+  }
+  ' "$REFSEQ_FASTA" "$UNITE_FASTA" > "$COMBINED_FASTA"
+
+  REFSEQ_N=$(grep -c '^>' "$REFSEQ_FASTA")
+  TOTAL_N=$(grep -c  '^>' "$COMBINED_FASTA")
+  info "RefSeq sequences (normalized): $REFSEQ_N"
+  info "Combined total:                $TOTAL_N  ($(( TOTAL_N - REFSEQ_N )) from UNITE)"
 }
 
 # ── Step 2: trim ITS2 region ───────────────────────────────────────────────
