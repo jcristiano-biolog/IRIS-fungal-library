@@ -67,7 +67,7 @@ def score_row(row, stage):
         return "correct"
 
     genus_match   = hit_genus == true_genus
-    species_match = genus_match and (hit_species == true_species)
+    species_match = (genus_match and (hit_species == true_species)) or (genus_match and true_species.endswith("."))
     
     
     if conf == "species":

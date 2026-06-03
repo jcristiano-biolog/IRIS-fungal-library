@@ -23,7 +23,7 @@ def accession_to_taxid(accession_number, cache_file="accession_cache.txt", db="n
             return {}
         with open(path) as f:
             return {line.split()[0]: line.split()[1] for line in f if line.strip()}
-
+ 
     def _save(cache, path):
         with open(path, "w") as f:
             for acc, tid in cache.items():
@@ -56,8 +56,19 @@ def get_accession_number(data_title, query_or_hit):
         if query_or_hit == "query":
             return data_title.split()[0]
         else:
-            # print(f"Extracting accession from: {data_title}")
-            return data_title.split("|")[3] if "|" in data_title else data_title.split()[0]
+            if "|" not in data_title:
+                return data_title.split()[0]
+            parts = data_title.split("|")
+            if len(parts) >= 4:
+                # Remote NCBI format: gi|ID|db|ACC|description
+                return parts[3].split()[0]
+            # Local database format: gnl|BL_ORD_ID|N description  or  lcl|N description
+            # Hit_id is prepended to Hit_def, so last |-part is "N accession species..."
+            last = parts[-1].strip()
+            tokens = last.split()
+            if tokens and tokens[0].isdigit():
+                return tokens[1] if len(tokens) > 1 else tokens[0]
+            return tokens[0] if tokens else data_title
     except Exception:
         return data_title
 
@@ -70,8 +81,14 @@ def name_parsing(hit_title, query_or_hit):
             genus   = parts[1] if len(parts) > 1 else "Unknown"
             species = parts[2] if len(parts) > 2 else "sp."
         else:
-            genus   = parts[1] if len(parts) > 2 else "Unknown"
-            species = parts[2] if len(parts) > 3 else "sp."
+            if len(hit_title.split("|")) >= 4:
+                # NCBI gi format: "gi|ID|db|ACC| Genus species description"
+                genus   = parts[1] if len(parts) > 1 else "Unknown"
+                species = parts[2] if len(parts) > 2 else "sp."
+            else:
+                # Local DB format: "gnl|BL_ORD_ID|N ACC Genus species"
+                genus   = parts[2] if len(parts) > 2 else "Unknown"
+                species = parts[3] if len(parts) > 3 else "sp."
         return genus, species
     except Exception:
         return "Unknown", "sp."
@@ -80,19 +97,19 @@ def name_parsing(hit_title, query_or_hit):
 def find_tax_note(tax_notes_df, taxid):
     """Return a taxonomy-change note string for a given taxid, or 'No Notes'."""
     latest = tax_notes_df[tax_notes_df["version"] == "latest"]
+    # print(f"Looking for tax note for taxid {taxid} in {len(latest)} latest notes ...")
     try:
         taxid = int(taxid)
     except (TypeError, ValueError):
+        # print(f"Invalid taxid: {taxid}")
         return "No Notes"
     if taxid in latest["taxid"].values:
         row = latest[latest["taxid"] == taxid].iloc[0]
+        # print(f"Found tax note for taxid {taxid}: {row['change']}; {row['name']}")
         return f"{row['change']};{row['name']}"
     return "No Notes"
 
 
-# ---------------------------------------------------------------------------
-# Confidence rules  (Biolog 4-rule system)
-# ---------------------------------------------------------------------------
 
 def biolog_confidence_level(hit_list, debug=False):
     """
@@ -182,6 +199,8 @@ def calculate_average_distance_directly(tree, target_accessions, reference_acces
         distance_to_mrca, distance_mrca_to_root,
         distances (raw list), n_distances_calculated
     """
+    print(f"Calculating distances from reference {reference_accession} to {len(target_accessions)} targets: {target_accessions}")
+
     terminal_dict = {t.name: t for t in tree.get_terminals()}
 
     target_accessions = [a for a in target_accessions if a in terminal_dict]
@@ -249,14 +268,14 @@ def predict_close_clade(dist_dict, model, scaler):
     Returns:
         dict with 'prediction' ('correct'/'incorrect') and 'probability_correct'
     """
-    features = np.array([[
-        dist_dict["average_distance"],
-        dist_dict["std_distance"],
-        dist_dict["min_distance"],
-        dist_dict["max_distance"],
-        dist_dict["distance_mrca_to_root"],
-        dist_dict["distance_to_mrca"],
-    ]])
+    feature_cols = [
+        "average_distance", "std_distance", "min_distance", "max_distance",
+        "distance_mrca_to_root", "distance_to_mrca",
+    ]
+    features = pd.DataFrame(
+        [[dist_dict[c] for c in feature_cols]],
+        columns=feature_cols,
+    )
     scaled      = scaler.transform(features)
     prediction  = model.predict(scaled)[0]
     probability = model.predict_proba(scaled)[0][1]
@@ -269,7 +288,7 @@ def predict_close_clade(dist_dict, model, scaler):
 # ---------------------------------------------------------------------------
 # BLAST XML parsing
 # ---------------------------------------------------------------------------
-
+from Bio import Align
 def parse_blast_xml(xml_path, min_query_coverage=0.8):
     """
     Parse a BLAST XML output file.
@@ -284,7 +303,29 @@ def parse_blast_xml(xml_path, min_query_coverage=0.8):
         for blast_record in blast_records:
             q_len = blast_record.query_length
             hits  = []
-            for alignment in blast_record.alignments:
+            # Restrictive pairwise alignments should be inserted here
+            # setup of alignment algorithm parameters to match biologs ID algo
+            aligner = Align.PairwiseAligner()
+            aligner.mode = 'local'
+            aligner.match_score = 4
+            aligner.mismatch_score = -6
+            aligner.open_internal_insertion_score = -10
+            aligner.open_internal_deletion_score = -10
+            aligner.open_left_deletion_score = -10
+            aligner.open_right_deletion_score = -10
+            aligner.open_left_insertion_score = -10
+            aligner.open_right_insertion_score = 0
+            aligner.extend_internal_deletion_score = -10
+            aligner.extend_internal_insertion_score = -10
+            aligner.extend_left_deletion_score = -10
+            aligner.extend_right_deletion_score = -10
+            aligner.extend_left_insertion_score = -10
+            aligner.extend_right_insertion_score = 0
+            sorted_alignments = sorted(blast_record.alignments, 
+                                  key=lambda x: max(aligner.score(hsp.query, hsp.sbjct) for hsp in x.hsps), 
+                                  reverse=True)
+            
+            for alignment in sorted_alignments:
                 for hsp in alignment.hsps:
                     coverage = hsp.align_length / q_len if q_len else 0
                     if coverage < min_query_coverage:

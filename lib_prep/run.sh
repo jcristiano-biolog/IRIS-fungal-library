@@ -95,28 +95,38 @@ step1_compile_dbs() {
 step2_trim_its2() {
   header "Step 2: Trim ITS2 region (cutadapt)"
 
-  COMBINED_FASTA="${DATA_DIR}/combined_ITS_reference.fasta"
-  TRIMMED_FASTA="${DATA_DIR}/combined_ITS2_trimmed.fasta"
+  COMBINED_FASTA="/data/combined_ITS_reference.fasta"
+  TRIMMED_FASTA="/data/combined_ITS2_trimmed.fasta"
+  FINAL_FASTA="/data/ITS2_biolog.fasta"
   PRIMER_FWD="GCATCGATGAAGAACGCAGC"
+  PRIMER_REV="GCATATCAATAAGCGGAGGA"
 
-  [[ -f "$COMBINED_FASTA" ]] || die "Run step 1 first."
+  [[ -f "data/combined_ITS_reference.fasta" ]] || die "Run step 1 first."
 
   info "Trimming to ITS2 using forward primer ..."
   docker run --rm -v "${DATA_DIR}":/data \
     quay.io/biocontainers/cutadapt:5.2--py310h1fe012e_0 cutadapt \
     -g "$PRIMER_FWD" \
     --discard-untrimmed \
-    -o "/data/combined_ITS2_trimmed.fasta" \
-    "/data/combined_ITS_reference.fasta"
+    -o "$TRIMMED_FASTA" \
+    "$COMBINED_FASTA" \
 
-  info "Trimmed: $(grep -c '^>' "$TRIMMED_FASTA") sequences"
+### We should add a reverse primer trim too but remove the --discard-untrimmed
+  docker run --rm -v "${DATA_DIR}":/data \
+    quay.io/biocontainers/cutadapt:5.2--py310h1fe012e_0 cutadapt \
+    -a "$PRIMER_REV" \
+    -o "$FINAL_FASTA" \
+    "$TRIMMED_FASTA"
+
+
+  info "Trimmed: $(grep -c '^>' "data/ITS2_biolog.fasta") sequences"
 }
 
 # ── Step 3: build BLAST database ──────────────────────────────────────────
 step3_build_blast_db() {
   header "Step 3: Build BLAST database"
 
-  TRIMMED_FASTA="${DATA_DIR}/combined_ITS2_trimmed.fasta"
+  TRIMMED_FASTA="${DATA_DIR}/ITS2_biolog.fasta"
   DB_DIR="${DATA_DIR}/ITS2_combined_db"
   mkdir -p "$DB_DIR"
 
@@ -124,7 +134,7 @@ step3_build_blast_db() {
 
   info "Running makeblastdb ..."
   docker run --rm -v "${DATA_DIR}":/data ncbi/blast makeblastdb \
-    -in     "/data/combined_ITS2_trimmed.fasta" \
+    -in     "/data/ITS2_biolog.fasta" \
     -dbtype nucl \
     -out    "/data/ITS2_combined_db/ITS2_combined_db" \
     -title  "IRIS_ITS2_combined"
@@ -136,7 +146,7 @@ step3_build_blast_db() {
 step4_reciprocal_blast() {
   header "Step 4: Reciprocal BLAST (reference DB vs itself)"
 
-  TRIMMED_FASTA="${DATA_DIR}/combined_ITS2_trimmed.fasta"
+  TRIMMED_FASTA="${DATA_DIR}/ITS2_biolog.fasta"
   DB_PREFIX="${DATA_DIR}/ITS2_combined_db/ITS2_combined_db"
   OUTPUT_XML="${DATA_DIR}/reciprocal_blast.xml"
 
@@ -144,7 +154,7 @@ step4_reciprocal_blast() {
 
   info "Running reciprocal BLAST (this may take a while) ..."
   docker run --rm -v "${DATA_DIR}":/data ncbi/blast blastn \
-    -query  "/data/combined_ITS2_trimmed.fasta" \
+    -query  "/data/ITS2_biolog.fasta" \
     -db     "/data/ITS2_combined_db/ITS2_combined_db" \
     -word_size 8 -reward 1 -penalty -1 \
     -gapopen 0 -gapextend 2 \
@@ -183,7 +193,7 @@ step7_train_model() {
   header "Step 7: Train close-clade logistic regression model"
 
   RECIPROCAL_XML="${DATA_DIR}/reciprocal_blast.xml"
-  TREE="${DATA_DIR}/phylo/test_tree_fasttree.nwk"
+  TREE="${DATA_DIR}/phylo/combine_ITS2_tree.nwk"
 
   [[ -f "$RECIPROCAL_XML" ]] || die "Run step 4 first."
   [[ -f "$TREE" ]]           || die "Complete steps 5+6 on VPS first."

@@ -24,13 +24,14 @@ from pipeline import (
     predict_close_clade,
     find_tax_note,
     accession_to_taxid,
+    get_accession_number
 )
 
 
 def load_taxonomy_notes(path):
     if not os.path.exists(path):
         return pd.DataFrame(columns=["version", "taxid", "change", "name"])
-    return pd.read_csv(path, sep="\t")
+    return pd.read_csv(path, sep=",")
 
 
 def run_pipeline(blast_xml, tree_path, models_dir, taxonomy_notes_path, output_path, cache_file):
@@ -77,16 +78,19 @@ def run_pipeline(blast_xml, tree_path, models_dir, taxonomy_notes_path, output_p
 
         confidence   = biolog_confidence_level(hit_tuples)
         top_hit      = hits[0]
-        top_acc      = top_hit["accession"]
+        # top_acc      = top_hit["accession"]
+        top_acc = get_accession_number(top_hit['title'], 'hit')
         top_pct      = top_hit["pct_identity"]
         top_genus, top_species = name_parsing(top_hit["title"], "hit")
 
         # Taxonomy note
         top_taxid  = accession_to_taxid(top_acc, cache_file=cache_file)
+        # print(f"Top taxid for {top_acc} is {top_taxid}")
         tax_note   = find_tax_note(tax_notes, top_taxid) if top_taxid else "No Notes"
-
+        # print(f"Tax note for taxid {top_taxid}: {tax_note}")
         # Phylogenetic distances + close-clade detection
-        other_accessions = [h["accession"] for h in hits[1:]]
+        # other_accessions = [h["accession"] for h in hits[1:]]
+        other_accessions = [get_accession_number(h["title"], 'hit') for h in hits[1:]]
         close_clade      = False
         lr_prob          = None
         report_note      = ""

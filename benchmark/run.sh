@@ -7,10 +7,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
 DATA_DIR="${IRIS_DATA_DIR:-$REPO_DIR/data}"
-TREE="${IRIS_TREE:-$DATA_DIR/phylo/test_tree_fasttree.nwk}"
-DB="${IRIS_DB:-$DATA_DIR/ITS_RefSeq_Fungi/ITS_RefSeq_Fungi}"
+TREE="${IRIS_TREE:-$DATA_DIR/phylo/combine_ITS2_tree.nwk}"
+DB="${IRIS_DB:-$DATA_DIR/ITS2_combined_db/ITS2_combined_db}"
 MODELS_DIR="$REPO_DIR/models"
-TAX_NOTES="$DATA_DIR/taxonomy_changes.my_taxids.txt"
+TAX_NOTES="$DATA_DIR/taxonomy_changes.txt"
 CACHE="$DATA_DIR/accession_cache.txt"
 THREADS="${IRIS_THREADS:-4}"
 

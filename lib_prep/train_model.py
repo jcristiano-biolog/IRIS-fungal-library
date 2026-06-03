@@ -36,7 +36,7 @@ FEATURE_COLS = [
 ]
 
 
-def build_training_data(blast_xml, tree):
+def build_training_data(blast_xml, tree, limit=None):
     """
     Process the reciprocal BLAST XML and compute distance features.
     Labels: 1 = identification would be correct, 0 = close-clade / unreliable.
@@ -45,13 +45,17 @@ def build_training_data(blast_xml, tree):
     records = parse_blast_xml(blast_xml)
 
     rows = []
-    for i, query in enumerate(records):
+    skip_no_hits = 0
+    skip_no_others = 0
+    skip_dist_error = 0
+    for i, query in enumerate(records[:limit] if limit else records):
         if (i + 1) % 500 == 0:
             print(f"  {i+1}/{len(records)} queries ...")
 
         q_acc = query["query_accession"]
         hits  = query["hits"]
         if not hits:
+            skip_no_hits += 1
             continue
 
         # Parse ground truth from the query header
@@ -66,11 +70,15 @@ def build_training_data(blast_xml, tree):
 
         other_accessions = [h["accession"] for h in hits[1:]]
         if not other_accessions:
+            skip_no_others += 1
             continue
 
         try:
             dist = calculate_average_distance_directly(tree, other_accessions, top_hit["accession"])
-        except Exception:
+        except Exception as e:
+            if skip_dist_error < 5:
+                print(f"  [distance error #{skip_dist_error+1}] query={q_acc} ref={top_hit['accession']}: {e}")
+            skip_dist_error += 1
             continue
 
         rows.append({
@@ -78,6 +86,13 @@ def build_training_data(blast_xml, tree):
             "correct":           correct,
             **{k: dist[k] for k in FEATURE_COLS},
         })
+
+    processed = len(records[:limit] if limit else records)
+    print(f"\nRecords processed: {processed}")
+    print(f"  Skipped (no hits):           {skip_no_hits}")
+    print(f"  Skipped (no other hits):     {skip_no_others}")
+    print(f"  Skipped (distance error):    {skip_dist_error}")
+    print(f"  Valid training samples:      {len(rows)}")
 
     return pd.DataFrame(rows)
 
@@ -114,12 +129,30 @@ def main():
     parser.add_argument("--blast_xml", required=True)
     parser.add_argument("--tree",      required=True)
     parser.add_argument("--models",    default="../models")
+    parser.add_argument("--limit",     type=int, default=None,
+                        help="Process only the first N queries (for testing)")
     args = parser.parse_args()
 
     print(f"Loading tree from {args.tree} ...")
     tree = Phylo.read(args.tree, "newick")
 
-    df = build_training_data(args.blast_xml, tree)
+    # Validate tree has terminals
+    terminals = tree.get_terminals()
+    if len(terminals) == 0:
+        print(f"\nERROR: Tree loaded from {args.tree} has 0 leaf nodes (terminals).")
+        print("  The tree file may be empty or invalid. Check your Newick file.")
+        print(f"  File size hint: {os.path.getsize(args.tree)} bytes")
+        sys.exit(1)
+    print(f"Tree loaded: {len(terminals)} terminal nodes, "
+          f"first few tips: {[t.name for t in terminals[:5]]} ...")
+
+    df = build_training_data(args.blast_xml, tree, limit=args.limit)
+    if len(df) == 0:
+        print("\nERROR: No valid training samples could be built. Check the skip counts above.")
+        print("Common causes:")
+        print("  - Accession names in the BLAST XML don't match tip labels in the tree.")
+        print("  - The reciprocal BLAST returned too few hits per query.")
+        sys.exit(1)
     print(f"\nTraining set: {len(df)} samples  "
           f"({df['correct'].sum()} correct, {(df['correct']==0).sum()} unreliable)")
     train(df, args.models)
